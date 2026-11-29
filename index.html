@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Budget">
-<title>My Budget (Copy)</title>
+<title>My Budget</title>
 <style>
 :root{--bg:#f5f5f7;--card:#fff;--text:#1d1d1f;--mute:#6e6e73;--line:#e5e5ea;--accent:#0a7aff;--inc:#1a9b4b;--exp:#d93025;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:light}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#000;--card:#1c1c1e;--text:#f5f5f7;--mute:#98989d;--line:#38383a;--accent:#0a84ff;--inc:#30d158;--exp:#ff6961;color-scheme:dark}}
@@ -40,6 +40,13 @@ input,select{width:100%;padding:12px;border-radius:10px;border:1px solid var(--l
 .track{height:8px;background:var(--line);border-radius:4px;margin-top:4px;overflow:hidden}
 .fill{height:100%;background:var(--accent);border-radius:4px}
 .empty{color:var(--mute);text-align:center;padding:16px 0}
+[hidden]{display:none!important}
+.imp label{display:block;font-size:13px;color:var(--mute);margin-top:8px}
+.imp .mg{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+.imp .ck{display:flex;align-items:center;gap:8px;color:var(--text);font-size:14px}
+.imp .ck input{width:auto}
+#impPrev{font-size:14px;margin:12px 0}
+#impPrev small{color:var(--mute);display:block}
 </style>
 </head>
 <body>
@@ -68,7 +75,14 @@ input,select{width:100%;padding:12px;border-radius:10px;border:1px solid var(--l
           <button class="add" type="submit">Add</button>
         </form>
       </div>
-      <div class="card"><h2>Spending by category</h2><div id="cats"></div></div>
+      <div class="card imp" style="margin-bottom:12px">
+  <h2>Import bank CSV</h2>
+  <input id="impFile" type="file" accept=".csv,text/csv,text/plain" hidden>
+  <button class="add" id="impPick" type="button" style="width:100%">Choose CSV file</button>
+  <div id="impBox" hidden></div>
+  <div id="impMsg" class="empty">Files are read on your device and never uploaded.</div>
+</div>
+<div class="card"><h2>Spending by category</h2><div id="cats"></div></div>
     </div>
     <div class="card"><h2>Transactions</h2><div id="list"></div></div>
   </div>
@@ -140,6 +154,113 @@ $("list").onclick=function(e){
     save();render();
   }
 };
+var RULES=[["Food",/uber eats|grocer|market|restaurant|cafe|coffee|starbucks|mcdonald|pizza|doordash|trader joe|whole foods|kroger|safeway|aldi|bakery|burger|taco/i],["Transport",/uber|lyft|shell|chevron|exxon|bp |gas |fuel|transit|parking|metro|toll/i],["Housing",/rent|mortgage|hoa|landlord/i],["Fun",/netflix|spotify|hulu|disney|cinema|theat|steam|movie|gaming|concert/i],["Bills",/electric|utility|internet|verizon|comcast|xfinity|t-mobile|at&t|insurance|phone|water/i],["Health",/pharm|cvs|walgreens|doctor|dental|clinic|hospital|gym|fitness/i],["Shopping",/amazon|target|walmart|costco|best buy|ebay|etsy|ikea/i]];
+function guessCat(d,inc){
+  if(inc)return /payroll|salary|direct dep/i.test(d)?"Salary":"Other income";
+  for(var i=0;i<RULES.length;i++)if(RULES[i][1].test(d))return RULES[i][0];
+  return "Other";
+}
+function parseCSV(text){
+  text=text.replace(/^\uFEFF/,"");
+  var first=text.split(/\r?\n/).slice(0,5).join("\n");
+  var delim=[",",";","\t"].sort(function(a,b){return first.split(b).length-first.split(a).length})[0];
+  var rows=[],row=[],cell="",q=false;
+  function endRow(){row.push(cell);cell="";if(row.some(function(x){return x.trim()}))rows.push(row);row=[]}
+  for(var i=0;i<text.length;i++){
+    var c=text[i];
+    if(q){if(c=='"'){if(text[i+1]=='"'){cell+='"';i++}else q=false}else cell+=c}
+    else if(c=='"')q=true;
+    else if(c===delim){row.push(cell);cell=""}
+    else if(c=="\n"||c=="\r"){if(c=="\r"&&text[i+1]=="\n")i++;endRow()}
+    else cell+=c;
+  }
+  endRow();
+  return rows;
+}
+var csv={head:[],rows:[],map:{}};
+function ymd(y,mo,d){mo=+mo;d=+d;if(mo<1||mo>12||d<1||d>31)return null;return y+"-"+String(mo).padStart(2,"0")+"-"+String(d).padStart(2,"0")}
+function pd(s,fmt){
+  s=(s||"").trim().split(/[ T]/)[0];
+  var m=s.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})$/);
+  if(m)return ymd(m[1],m[2],m[3]);
+  m=s.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{2,4})$/);
+  if(m){var y=m[3].length==2?"20"+m[3]:m[3];return fmt==="dmy"?ymd(y,m[2],m[1]):ymd(y,m[1],m[2])}
+  return null;
+}
+function pa(s){
+  if(s==null)return NaN;
+  s=String(s).trim();
+  if(!s)return NaN;
+  var neg=/^\(.*\)$|^-|-$/.test(s);
+  var v=parseFloat(s.replace(/[^0-9.]/g,""));
+  return neg?-v:v;
+}
+function build(){
+  var m=csv.map,fmt=$("impFmt").value,flip=$("impFlip").checked,out=[],bad=0;
+  csv.rows.forEach(function(r){
+    var d=pd(r[m.date],fmt),amt;
+    if(m.amount>=0){amt=pa(r[m.amount]);if(flip)amt=-amt}
+    else{
+      var db=m.debit>=0?pa(r[m.debit]):NaN,cr=m.credit>=0?pa(r[m.credit]):NaN;
+      amt=(!isNaN(cr)&&cr)?Math.abs(cr):((!isNaN(db)&&db)?-Math.abs(db):NaN);
+    }
+    if(!d||isNaN(amt)||amt===0){bad++;return}
+    var note=m.desc>=0?(r[m.desc]||"").trim().replace(/\s+/g," "):"";
+    var inc=amt>0;
+    out.push({type:inc?"inc":"exp",amount:Math.round(Math.abs(amt)*100)/100,cat:guessCat(note,inc),note:note.slice(0,80),date:d});
+  });
+  return{out:out,bad:bad};
+}
+function sel(id,label){
+  return '<label>'+label+'<select data-m="'+id+'"><option value="-1">—</option>'+csv.head.map(function(h,i){return '<option value="'+i+'"'+(csv.map[id]===i?' selected':'')+'>'+esc(h||('Column '+(i+1)))+'</option>'}).join('')+'</select></label>';
+}
+function preview(){
+  document.querySelectorAll('#impBox [data-m]').forEach(function(s){csv.map[s.getAttribute('data-m')]=+s.value});
+  var b=build();
+  var ex=b.out.slice(0,3).map(function(t){return esc(t.date)+' · '+(t.type==='inc'?'+':'-')+money(t.amount)+' · '+esc(t.cat)+' · '+esc(t.note)}).join('<br>');
+  $('impPrev').innerHTML='<b>'+b.out.length+' transactions ready</b>'+(b.bad?' ('+b.bad+' rows skipped)':'')+(ex?'<small>'+ex+'</small>':'');
+  $('impGo').disabled=!b.out.length;
+}
+function loadCSV(text){
+  var all=parseCSV(text),h=0;
+  for(;h<all.length;h++){if(all[h].length>=3&&all[h].some(function(x){return /date/i.test(x)}))break}
+  if(h>=all.length){$('impMsg').textContent='Couldn’t find a header row with a Date column.';return}
+  csv.head=all[h].map(function(x){return x.trim()});
+  csv.rows=all.slice(h+1).filter(function(r){return r.length>=3});
+  var g=function(re){for(var i=0;i<csv.head.length;i++){if(re.test(csv.head[i]))return i}return -1};
+  csv.map={date:g(/date/i),desc:g(/desc|payee|merchant|memo|name|detail/i),amount:g(/amount/i),debit:g(/debit|withdraw|paid out/i),credit:g(/credit|deposit|paid in/i)};
+  $('impBox').innerHTML='<div class="mg">'+sel('date','Date')+sel('desc','Description')+sel('amount','Amount')+sel('debit','Debit (optional)')+sel('credit','Credit (optional)')+'<label>Date format<select id="impFmt"><option value="mdy">MM/DD/YYYY</option><option value="dmy">DD/MM/YYYY</option></select></label></div>'+
+    '<label class="ck"><input type="checkbox" id="impFlip"> Positive amounts are expenses (some credit cards)</label>'+
+    '<div id="impPrev"></div><button class="add" id="impGo" type="button" style="width:100%">Import</button>';
+  $('impBox').hidden=false;
+  $('impMsg').textContent=csv.rows.length+' rows found. Check the columns, then import.';
+  preview();
+}
+$('impPick').onclick=function(){$('impFile').click()};
+$('impFile').onchange=function(){
+  var f=this.files[0];
+  if(!f)return;
+  var r=new FileReader();
+  r.onload=function(){loadCSV(String(r.result))};
+  r.readAsText(f);
+  this.value='';
+};
+$('impBox').addEventListener('change',preview);
+$('impBox').addEventListener('click',function(e){
+  if(e.target.id!=='impGo')return;
+  var b=build(),seen={},n=0,skip=0,last='';
+  tx.forEach(function(t){seen[t.date+'|'+t.type+'|'+t.amount+'|'+t.note]=1});
+  b.out.forEach(function(t,i){
+    if(seen[t.date+'|'+t.type+'|'+t.amount+'|'+t.note]){skip++;return}
+    t.id=Date.now()+i;tx.push(t);n++;
+    if(t.date>last)last=t.date;
+  });
+  save();
+  if(last){cur=new Date(last+'T00:00:00');cur.setDate(1)}
+  $('impBox').hidden=true;
+  $('impMsg').textContent='Imported '+n+' transactions'+(skip?' ('+skip+' duplicates skipped)':'')+'.';
+  render();
+});
 $("date").value=today();
 fillCats();render();
 </script>
