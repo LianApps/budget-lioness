@@ -47,6 +47,12 @@ input,select{width:100%;padding:12px;border-radius:10px;border:1px solid var(--l
 .imp .ck input{width:auto}
 #impPrev{font-size:14px;margin:12px 0}
 #impPrev small{color:var(--mute);display:block}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:16px;z-index:20}
+.sheet{background:var(--card);border-radius:16px;padding:20px;width:100%;max-width:420px;max-height:90vh;overflow:auto}
+.add.sec{background:transparent;color:var(--accent);border:1px solid var(--line)}
+#eDel.arm{background:var(--exp);color:#fff;border-color:var(--exp)}
+.chev{color:var(--mute);margin-left:8px;font-size:20px}
+.row[data-id]{cursor:pointer}
 </style>
 </head>
 <body>
@@ -87,6 +93,19 @@ input,select{width:100%;padding:12px;border-radius:10px;border:1px solid var(--l
     <div class="card"><h2>Transactions</h2><div id="list"></div></div>
   </div>
 </div>
+<div id="modal" class="modal" hidden><div class="sheet">
+  <h2>Edit transaction</h2>
+  <form id="ef">
+    <div class="seg"><button type="button" id="eTExp">Expense</button><button type="button" id="eTInc">Income</button></div>
+    <input id="eAmt" type="number" inputmode="decimal" step="0.01" min="0" placeholder="Amount" required>
+    <select id="eCat"></select>
+    <input id="eNote" type="text" placeholder="Note">
+    <input id="eDate" type="date" required>
+    <button class="add" type="submit">Save changes</button>
+    <button class="add sec" type="button" id="eDel">Delete</button>
+    <button class="add sec" type="button" id="eCancel">Cancel</button>
+  </form>
+</div></div>
 <script>
 var EXP=["Housing","Food","Transport","Bills","Health","Fun","Shopping","Other"];
 var INC=["Salary","Gift","Other income"];
@@ -129,7 +148,7 @@ function render(){
   }).join(""):'<div class="empty">No spending yet</div>';
   $("list").innerHTML=m.length?m.map(function(t){
     var d=new Date(t.date+"T00:00:00").toLocaleDateString(undefined,{month:"short",day:"numeric"});
-    return '<div class="row"><div><b>'+esc(t.note||t.cat)+'</b><small>'+esc(t.cat)+' · '+d+'</small></div><div><span class="'+t.type+'">'+(t.type==="inc"?"+":"-")+money(t.amount)+'</span><button class="del" data-id="'+t.id+'" aria-label="Delete">✕</button></div></div>';
+    return '<div class="row" data-id="'+t.id+'"><div><b>'+esc(t.note||t.cat)+'</b><small>'+esc(t.cat)+' · '+d+'</small></div><div><span class="'+t.type+'">'+(t.type==="inc"?"+":"-")+money(t.amount)+'</span><span class="chev">›</span></div></div>';
   }).join(""):'<div class="empty">No transactions this month</div>';
 }
 $("tExp").onclick=function(){setType("exp")};
@@ -146,13 +165,53 @@ $("f").onsubmit=function(e){
   $("amt").value="";$("note").value="";
   render();
 };
-$("list").onclick=function(e){
-  var id=e.target.getAttribute("data-id");
-  if(!id)return;
-  if(confirm("Delete this transaction?")){
-    tx=tx.filter(function(t){return String(t.id)!==id});
-    save();render();
-  }
+var editId=null,eType='exp',delArm=false;
+function setEType(ty,cat){
+  eType=ty;
+  $('eTExp').className=ty==='exp'?'on':'';
+  $('eTInc').className=ty==='inc'?'on':'';
+  var l=(ty==='inc'?INC:EXP).slice();
+  if(cat&&l.indexOf(cat)<0)l.push(cat);
+  $('eCat').innerHTML=l.map(function(c){return '<option>'+esc(c)+'</option>'}).join('');
+  if(cat)$('eCat').value=cat;
+}
+function closeEdit(){$('modal').hidden=true;editId=null;delArm=false}
+function openEdit(id){
+  var t=tx.filter(function(x){return String(x.id)===id})[0];
+  if(!t)return;
+  editId=t.id;delArm=false;
+  $('eAmt').value=t.amount;
+  $('eNote').value=t.note||'';
+  $('eDate').value=t.date;
+  setEType(t.type,t.cat);
+  $('eDel').textContent='Delete';
+  $('eDel').className='add sec';
+  $('modal').hidden=false;
+}
+$('list').onclick=function(e){
+  var r=e.target.closest?e.target.closest('.row[data-id]'):null;
+  if(r)openEdit(r.getAttribute('data-id'));
+};
+$('eTExp').onclick=function(){setEType('exp')};
+$('eTInc').onclick=function(){setEType('inc')};
+$('eCancel').onclick=closeEdit;
+$('modal').onclick=function(e){if(e.target===this)closeEdit()};
+$('ef').onsubmit=function(e){
+  e.preventDefault();
+  var a=parseFloat($('eAmt').value);
+  if(!(a>0)||!$('eDate').value)return;
+  var t=tx.filter(function(x){return x.id===editId})[0];
+  if(!t)return closeEdit();
+  t.type=eType;t.amount=Math.round(a*100)/100;t.cat=$('eCat').value;
+  t.note=$('eNote').value.trim();t.date=$('eDate').value;
+  save();
+  var d=new Date(t.date+'T00:00:00');d.setDate(1);cur=d;
+  closeEdit();render();
+};
+$('eDel').onclick=function(){
+  if(!delArm){delArm=true;this.textContent='Tap again to delete';this.className='add sec arm';return}
+  tx=tx.filter(function(x){return x.id!==editId});
+  save();closeEdit();render();
 };
 var RULES=[["Food",/uber eats|grocer|market|restaurant|cafe|coffee|starbucks|mcdonald|pizza|doordash|trader joe|whole foods|kroger|safeway|aldi|bakery|burger|taco/i],["Transport",/uber|lyft|shell|chevron|exxon|bp |gas |fuel|transit|parking|metro|toll/i],["Housing",/rent|mortgage|hoa|landlord/i],["Fun",/netflix|spotify|hulu|disney|cinema|theat|steam|movie|gaming|concert/i],["Bills",/electric|utility|internet|verizon|comcast|xfinity|t-mobile|at&t|insurance|phone|water/i],["Health",/pharm|cvs|walgreens|doctor|dental|clinic|hospital|gym|fitness/i],["Shopping",/amazon|target|walmart|costco|best buy|ebay|etsy|ikea/i]];
 function guessCat(d,inc){
