@@ -53,6 +53,9 @@ input,select{width:100%;padding:12px;border-radius:10px;border:1px solid var(--l
 #eDel.arm{background:var(--exp);color:#fff;border-color:var(--exp)}
 .chev{color:var(--mute);margin-left:8px;font-size:20px}
 .row[data-id]{cursor:pointer}
+textarea{width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);font-size:14px;min-height:64px;margin-top:10px;font-family:inherit}
+.bk{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+.imp p{font-size:13px;color:var(--mute);margin:8px 0 0}
 </style>
 </head>
 <body>
@@ -63,6 +66,7 @@ input,select{width:100%;padding:12px;border-radius:10px;border:1px solid var(--l
     <div class="month" id="month"></div>
     <button id="next" aria-label="Next month">›</button>
   </div>
+  <div class="card" style="margin-top:12px;display:flex;align-items:center;justify-content:space-between;gap:12px"><div><b>Budget period</b><small id="perHelp" style="display:block;color:var(--mute)"></small></div><select id="startDay" style="width:auto" aria-label="Period start day"></select></div>
   <div class="grid">
     <div class="card stat"><small>Income</small><b class="inc" id="sInc">$0</b></div>
     <div class="card stat"><small>Spent</small><b class="exp" id="sExp">$0</b></div>
@@ -89,6 +93,17 @@ input,select{width:100%;padding:12px;border-radius:10px;border:1px solid var(--l
   <div id="impMsg" class="empty">Files are read on your device and never uploaded.</div>
 </div>
 <div class="card"><h2>Spending by category</h2><div id="cats"></div></div>
+<div class="card imp" style="margin-top:12px">
+  <h2>Backup &amp; share</h2>
+  <label>Password (optional, encrypts the file)<input id="bkPw" type="password" autocomplete="off" placeholder="Leave empty for no encryption"></label>
+  <p>If you forget the password, the file can’t be recovered.</p>
+  <div class="bk"><button class="add" id="bkExp" type="button">Export file</button><button class="add sec" id="bkCopy" type="button">Copy as text</button></div>
+  <div class="bk"><button class="add" id="bkImp" type="button">Import file</button><button class="add sec" id="bkPaste" type="button">Import pasted text</button></div>
+  <input id="bkFile" type="file" accept=".json,application/json,text/plain" hidden>
+  <textarea id="bkText" placeholder="Or paste backup text here"></textarea>
+  <label class="ck"><input type="checkbox" id="bkRep"> Replace all my data with the backup (otherwise it’s merged)</label>
+  <div id="bkMsg" class="empty"></div>
+</div>
     </div>
     <div class="card"><h2>Transactions</h2><div id="list"></div></div>
   </div>
@@ -131,9 +146,9 @@ function setType(t){
   fillCats();
 }
 function render(){
-  $("month").textContent=cur.toLocaleDateString(undefined,{month:"long",year:"numeric"});
+  var pr=periodRange();$("month").textContent=periodLabel(pr);
   var key=ym(cur);
-  var m=tx.filter(function(t){return t.date.slice(0,7)===key}).sort(function(a,b){return b.date.localeCompare(a.date)||b.id-a.id});
+  var m=tx.filter(function(t){return t.date>=pr[0]&&t.date<=pr[1]}).sort(function(a,b){return b.date.localeCompare(a.date)||b.id-a.id});
   var inc=0,exp=0,by={};
   m.forEach(function(t){if(t.type==="inc")inc+=t.amount;else{exp+=t.amount;by[t.cat]=(by[t.cat]||0)+t.amount}});
   $("sInc").textContent=money(inc);
@@ -161,7 +176,7 @@ $("f").onsubmit=function(e){
   if(!(a>0))return;
   tx.push({id:Date.now(),type:type,amount:a,cat:$("cat").value,note:$("note").value.trim(),date:$("date").value});
   save();
-  var d=new Date($("date").value+"T00:00:00");d.setDate(1);cur=d;
+  cur=periodAnchor($("date").value);
   $("amt").value="";$("note").value="";
   render();
 };
@@ -205,7 +220,7 @@ $('ef').onsubmit=function(e){
   t.type=eType;t.amount=Math.round(a*100)/100;t.cat=$('eCat').value;
   t.note=$('eNote').value.trim();t.date=$('eDate').value;
   save();
-  var d=new Date(t.date+'T00:00:00');d.setDate(1);cur=d;
+  cur=periodAnchor(t.date);
   closeEdit();render();
 };
 $('eDel').onclick=function(){
@@ -315,11 +330,142 @@ $('impBox').addEventListener('click',function(e){
     if(t.date>last)last=t.date;
   });
   save();
-  if(last){cur=new Date(last+'T00:00:00');cur.setDate(1)}
+  if(last)cur=periodAnchor(last);
   $('impBox').hidden=true;
   $('impMsg').textContent='Imported '+n+' transactions'+(skip?' ('+skip+' duplicates skipped)':'')+'.';
   render();
 });
+function b64(buf){var s='',a=new Uint8Array(buf);for(var i=0;i<a.length;i++)s+=String.fromCharCode(a[i]);return btoa(s)}
+function unb64(s){var b=atob(s),a=new Uint8Array(b.length);for(var i=0;i<b.length;i++)a[i]=b.charCodeAt(i);return a}
+function hasCrypto(){return !!(window.crypto&&crypto.subtle)}
+function deriveKey(pw,salt){
+  return crypto.subtle.importKey('raw',new TextEncoder().encode(pw),'PBKDF2',false,['deriveKey']).then(function(k){
+    return crypto.subtle.deriveKey({name:'PBKDF2',salt:salt,iterations:250000,hash:'SHA-256'},k,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+  });
+}
+function makeBackup(pw){
+  if(!pw)return Promise.resolve(JSON.stringify({app:'budget',v:1,enc:false,tx:tx}));
+  if(!hasCrypto())return Promise.reject(new Error('Encryption isn’t available in this browser or page. Leave the password empty.'));
+  var salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12));
+  var plain=new TextEncoder().encode(JSON.stringify({tx:tx}));
+  return deriveKey(pw,salt).then(function(k){return crypto.subtle.encrypt({name:'AES-GCM',iv:iv},k,plain)}).then(function(ct){
+    return JSON.stringify({app:'budget',v:1,enc:true,salt:b64(salt),iv:b64(iv),data:b64(ct)});
+  });
+}
+function readBackup(text,pw){
+  var o;
+  try{o=JSON.parse(text)}catch(e){return Promise.reject(new Error('That isn’t a valid backup.'))}
+  if(!o||o.app!=='budget')return Promise.reject(new Error('That isn’t a budget backup.'));
+  if(!o.enc)return Promise.resolve(o.tx||[]);
+  if(!pw)return Promise.reject(new Error('This backup is password-protected. Enter the password first.'));
+  if(!hasCrypto())return Promise.reject(new Error('Decryption isn’t available in this browser or page.'));
+  return deriveKey(pw,unb64(o.salt)).then(function(k){return crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(o.iv)},k,unb64(o.data))}).then(function(pt){return JSON.parse(new TextDecoder().decode(pt)).tx},function(){throw new Error('Wrong password, or the file is damaged.')});
+}
+function dl(name,text){
+  var a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([text],{type:'application/json'}));
+  a.download=name;document.body.appendChild(a);a.click();
+  setTimeout(function(){URL.revokeObjectURL(a.href);a.remove()},1000);
+}
+function saveFile(name,text){
+  var f=null;
+  try{f=new File([text],name,{type:'application/json'})}catch(e){}
+  if(f&&navigator.canShare&&navigator.canShare({files:[f]})){
+    return navigator.share({files:[f],title:'Budget backup'}).catch(function(e){if(!e||e.name!=='AbortError')dl(name,text)});
+  }
+  dl(name,text);
+  return Promise.resolve();
+}
+function bkMsg(s){$('bkMsg').textContent=s}
+$('bkExp').onclick=function(){
+  var pw=$('bkPw').value;
+  if(!tx.length){bkMsg('Nothing to export yet.');return}
+  bkMsg('Preparing…');
+  makeBackup(pw).then(function(text){
+    return saveFile(pw?'budget-backup-encrypted.json':'budget-backup.json',text).then(function(){bkMsg('Backup ready'+(pw?' (encrypted).':'.'))});
+  }).catch(function(e){bkMsg(e.message)});
+};
+$('bkCopy').onclick=function(){
+  var pw=$('bkPw').value;
+  if(!tx.length){bkMsg('Nothing to export yet.');return}
+  makeBackup(pw).then(function(text){
+    var ta=$('bkText');ta.value=text;
+    var ok=navigator.clipboard&&navigator.clipboard.writeText?navigator.clipboard.writeText(text):Promise.reject();
+    return ok.then(function(){bkMsg('Copied'+(pw?' (encrypted).':'.'))},function(){ta.focus();ta.select();bkMsg('Select the text in the box and copy it.')});
+  }).catch(function(e){bkMsg(e&&e.message||'Couldn’t copy.')});
+};
+function doImport(text){
+  bkMsg('Working…');
+  readBackup(text,$('bkPw').value).then(function(list){
+    var clean=(Array.isArray(list)?list:[]).filter(function(t){
+      return t&&(t.type==='inc'||t.type==='exp')&&typeof t.amount==='number'&&t.amount>0&&typeof t.date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(t.date);
+    }).map(function(t){return{type:t.type,amount:Math.round(t.amount*100)/100,cat:String(t.cat||'Other').slice(0,40),note:String(t.note||'').slice(0,80),date:t.date}});
+    if(!clean.length)throw new Error('No transactions found in that backup.');
+    if($('bkRep').checked)tx=[];
+    var seen={},n=0,skip=0,last='';
+    tx.forEach(function(t){seen[t.date+'|'+t.type+'|'+t.amount+'|'+t.note]=1});
+    clean.forEach(function(t,i){
+      if(seen[t.date+'|'+t.type+'|'+t.amount+'|'+t.note]){skip++;return}
+      t.id=Date.now()+i;tx.push(t);n++;
+      if(t.date>last)last=t.date;
+    });
+    save();
+    if(last)cur=periodAnchor(last);
+    render();
+    $('bkText').value='';
+    bkMsg('Imported '+n+' transactions'+(skip?' ('+skip+' duplicates skipped)':'')+'.');
+  }).catch(function(e){bkMsg(e.message)});
+}
+$('bkImp').onclick=function(){$('bkFile').click()};
+$('bkFile').onchange=function(){
+  var f=this.files[0];
+  if(!f)return;
+  var r=new FileReader();
+  r.onload=function(){doImport(String(r.result))};
+  r.readAsText(f);
+  this.value='';
+};
+$('bkPaste').onclick=function(){
+  var t=$('bkText').value.trim();
+  if(!t){bkMsg('Paste the backup text first.');return}
+  doImport(t);
+};
+var SKEY='budget.startDay.v1',startDay=1;
+try{var sd=parseInt(localStorage.getItem(SKEY),10);if(sd>=1&&sd<=28)startDay=sd}catch(e){}
+function pad2(n){return String(n).padStart(2,'0')}
+function isoD(d){return d.getFullYear()+'-'+pad2(d.getMonth()+1)+'-'+pad2(d.getDate())}
+function ord(n){var s=['th','st','nd','rd'],v=n%100;return n+(s[(v-20)%10]||s[v]||s[0])}
+function periodAnchor(s){
+  var y=+s.slice(0,4),m=+s.slice(5,7)-1,d=+s.slice(8,10);
+  if(d<startDay)m--;
+  return new Date(y,m,1);
+}
+function periodRange(){
+  var y=cur.getFullYear(),m=cur.getMonth();
+  var s=new Date(y,m,startDay),e=new Date(y,m+1,startDay-1);
+  return [isoD(s),isoD(e),s,e];
+}
+function periodLabel(pr){
+  if(startDay===1)return pr[2].toLocaleDateString(undefined,{month:'long',year:'numeric'});
+  var o={month:'short',day:'numeric'};
+  return pr[2].toLocaleDateString(undefined,o)+' – '+pr[3].toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'});
+}
+function periodHelp(){
+  $('perHelp').textContent=startDay===1?'Calendar months (1st to month end)':'Runs from the '+ord(startDay)+' to the '+ord(startDay-1)+' of the next month';
+}
+(function(){
+  var h='';
+  for(var i=1;i<=28;i++)h+='<option value="'+i+'"'+(i===startDay?' selected':'')+'>'+(i===1?'Starts day 1':'Starts day '+i)+'</option>';
+  $('startDay').innerHTML=h;
+})();
+$('startDay').onchange=function(){
+  startDay=+this.value;
+  try{localStorage.setItem(SKEY,String(startDay))}catch(e){}
+  cur=periodAnchor(today());
+  periodHelp();render();
+};
+cur=periodAnchor(today());
+periodHelp();
 $("date").value=today();
 fillCats();render();
 </script>
