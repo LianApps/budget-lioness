@@ -72,6 +72,15 @@ textarea{width:100%;padding:12px;border-radius:10px;border:1px solid var(--line)
     <div class="card stat"><small>Spent</small><b class="exp" id="sExp">$0</b></div>
     <div class="card stat"><small>Balance</small><b id="sBal">$0</b></div>
   </div>
+  <div class="card" style="margin-bottom:12px">
+    <h2>Quick add</h2>
+    <form id="qf">
+      <input id="qIn" type="text" placeholder="e.g. 12.50 coffee yesterday" autocomplete="off" enterkeyhint="done" aria-label="Quick add">
+      <div id="qPrev" style="font-size:14px;color:var(--mute);min-height:20px"></div>
+      <button class="add" type="submit">Add</button>
+    </form>
+    <div style="font-size:13px;color:var(--mute);margin-top:8px">Type, or tap the mic on your keyboard to dictate. Try “45 gas yesterday”, “paycheck 1200”, or “12 dollars 50 cents lunch last Friday”.</div>
+  </div>
   <div class="cols">
     <div>
       <div class="card" style="margin-bottom:12px">
@@ -466,6 +475,105 @@ $('startDay').onchange=function(){
 };
 cur=periodAnchor(today());
 periodHelp();
+var NW={zero:0,one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10,eleven:11,twelve:12,thirteen:13,fourteen:14,fifteen:15,sixteen:16,seventeen:17,eighteen:18,nineteen:19};
+var TW={twenty:20,thirty:30,forty:40,fifty:50,sixty:60,seventy:70,eighty:80,ninety:90};
+function has(o,k){return Object.prototype.hasOwnProperty.call(o,k)}
+function wnorm(x){return x.toLowerCase().replace(/[,.!?]+$/,'')}
+function wordNums(s){
+  var t=s.split(/\s+/),out=[],i=0;
+  while(i<t.length){
+    var w=wnorm(t[i]);
+    if(has(NW,w)||has(TW,w)){
+      var n=0,j=i;
+      while(j<t.length){
+        var x=wnorm(t[j]);
+        if(has(NW,x))n+=NW[x];else if(has(TW,x))n+=TW[x];else if(x==='hundred')n=(n||1)*100;else break;
+        j++;
+      }
+      out.push(String(n));i=j;
+    }else{out.push(t[i]);i++}
+  }
+  return out.join(' ');
+}
+var FILL={};
+'spent spend bought buy paid pay add expense income got received earned for on at a an the of in my to with dollar dollars buck bucks usd cent cents and'.split(' ').forEach(function(w){FILL[w]=1});
+function parseQuick(raw){
+  var s=' '+wordNums(raw.trim())+' ',inc=false,date=today(),m,now=new Date();
+  if(/^\s*\+/.test(s))inc=true;
+  s=s.replace(/^\s*\+\s*/,' ');
+  if(/\b(income|paycheck|salary|payday|deposit|refund|received|earned|got paid|reimbursement)\b/i.test(s))inc=true;
+  var MON=['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+  var DOW=['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
+  function back(n){var x=new Date();x.setDate(x.getDate()-n);return isoD(x)}
+  function noFuture(y,mo,d){var iso=y+'-'+pad2(mo)+'-'+pad2(d);if(iso>today())iso=(y-1)+'-'+pad2(mo)+'-'+pad2(d);return iso}
+  if(m=s.match(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/)){date=m[1]+'-'+pad2(m[2])+'-'+pad2(m[3])}
+  else if(m=s.match(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?(?=\s|$)/)){
+    date=m[3]?((m[3].length===2?2000+(+m[3]):+m[3])+'-'+pad2(m[1])+'-'+pad2(m[2])):noFuture(now.getFullYear(),m[1],m[2]);
+  }
+  else if(m=s.match(/\bday before yesterday\b/i)){date=back(2)}
+  else if(m=s.match(/\byesterday\b/i)){date=back(1)}
+  else if(m=s.match(/\b(\d{1,3}) days? ago\b/i)){date=back(+m[1])}
+  else if(m=s.match(/\b(?:(last|on) )?(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/i)){
+    var diff=(now.getDay()-DOW.indexOf(m[2].toLowerCase())+7)%7;
+    if(diff===0&&m[1]&&m[1].toLowerCase()==='last')diff=7;
+    date=back(diff);
+  }
+  else if(m=s.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.? (\d{1,2})(?:st|nd|rd|th)?\b/i)){
+    date=noFuture(now.getFullYear(),MON.indexOf(m[1].slice(0,3).toLowerCase())+1,m[2]);
+  }
+  else m=s.match(/\btoday\b/i);
+  if(m)s=s.replace(m[0],' ');
+  if(!/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(date))date=today();
+  var amt=NaN;
+  if(m=s.match(/(\d[\d,]*(?:\.\d+)?)\s*(?:dollars?|bucks?)\s*(?:and\s*)?(\d{1,2})(?:\s*cents?)?(?=\s|$)/i)){amt=parseFloat(m[1].replace(/,/g,''))+(+m[2])/100}
+  else if(m=s.match(/(\d+)\s*cents?\b/i)){amt=(+m[1])/100}
+  else if(m=s.match(/\$\s*(\d[\d,]*(?:\.\d+)?)/)){amt=parseFloat(m[1].replace(/,/g,''))}
+  else if(m=s.match(/(\d[\d,]*(?:\.\d+)?)\s*(?:dollars?|bucks?)\b/i)){amt=parseFloat(m[1].replace(/,/g,''))}
+  else if(m=s.match(/(?:^|\s)(\d[\d,]*(?:\.\d+)?)(?=\s|$)/)){amt=parseFloat(m[1].replace(/,/g,''))}
+  if(m)s=s.replace(m[0],' ');
+  if(!(amt>0))return{ok:false};
+  amt=Math.round(amt*100)/100;
+  var toks=s.split(/\s+/).filter(function(t){return t&&!FILL[wnorm(t)]});
+  var cat=null,ci=-1,names=EXP.concat(['Salary','Gift']);
+  toks.forEach(function(t,i){
+    if(cat)return;
+    var w=wnorm(t);
+    names.forEach(function(c){if(!cat&&c.toLowerCase()===w){cat=c;ci=i}});
+  });
+  if(cat==='Salary'||cat==='Gift')inc=true;
+  if(cat&&inc&&EXP.indexOf(cat)>=0){cat=null;ci=-1}
+  if(cat&&ci>=0)toks.splice(ci,1);
+  var note=toks.join(' ').trim();
+  note=(note.charAt(0).toUpperCase()+note.slice(1)).slice(0,80);
+  if(!cat){
+    cat=guessCat(note+' ',inc);
+    if(inc&&/paycheck|payday|wage/i.test(note))cat='Salary';
+  }
+  return{ok:true,type:inc?'inc':'exp',amount:amt,cat:cat,note:note,date:date};
+}
+function quickSummary(p){
+  var d=new Date(p.date+'T00:00:00').toLocaleDateString(undefined,{month:'short',day:'numeric'});
+  return (p.type==='inc'?'Income ':'Expense ')+money(p.amount)+' \u00b7 '+p.cat+(p.note?' \u00b7 '+p.note:'')+' \u00b7 '+d;
+}
+$('qIn').oninput=function(){
+  var v=this.value.trim();
+  if(!v){$('qPrev').textContent='';return}
+  var p=parseQuick(v);
+  $('qPrev').textContent=p.ok?quickSummary(p):'Include an amount, e.g. \u201c12.50 coffee\u201d';
+};
+$('qf').onsubmit=function(e){
+  e.preventDefault();
+  var v=$('qIn').value.trim();
+  if(!v)return;
+  var p=parseQuick(v);
+  if(!p.ok){$('qPrev').textContent='Include an amount, e.g. \u201c12.50 coffee\u201d';return}
+  tx.push({id:Date.now(),type:p.type,amount:p.amount,cat:p.cat,note:p.note,date:p.date});
+  save();
+  cur=periodAnchor(p.date);
+  $('qIn').value='';
+  $('qPrev').textContent='Added: '+quickSummary(p)+'. Tap it in the list to change anything.';
+  render();
+};
 $("date").value=today();
 fillCats();render();
 </script>
